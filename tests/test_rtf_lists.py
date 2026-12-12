@@ -131,7 +131,6 @@ def test_an_item_of_paragraphs_is_still_an_item(tmp_path):
 @pytest.mark.parametrize(
     "html",
     [
-        '<ol type="a" start="26"><li>z</li><li>aa</li><li>ab</li></ol>',
         '<ol start="999"><li>x</li><li>y</li><li>z</li></ol>',
         '<ol type="i"><li>x</li><li>y</li></ol>',
         '<ol type="A" start="3"><li>x</li></ol>',
@@ -204,3 +203,74 @@ def test_a_list_in_a_table_cell_keeps_its_markers_as_text(tmp_path):
     (tmp_path / "in.rtf").write_bytes(rtf(row))
     html = body_of(tmp_path / "in.rtf")
     assert "<td>• in cell</td>" in html and "<td>1. First<br/>2. Second</td>" in html
+
+
+# ---- second review of #24 ---------------------------------------------------------------------------------
+
+HEADINGS = "{" + BS + "stylesheet{" + BS + "s1 heading 1;}}"
+
+
+def test_word_numbered_headings_keep_their_numbers(tmp_path):
+    item = BS + "pard" + BS + "s1" + BS + "outlinelevel0" + BS + "ls1" + BS + "ilvl0{" + BS + "listtext %s" + BS + "tab}%s" + BS + "par"
+    (tmp_path / "in.rtf").write_bytes(rtf(HEADINGS + item % ("1.", "Introduction") + BS + "pard Body text." + BS + "par"
+                                          + item % ("2.", "Method")))
+    html = body_of(tmp_path / "in.rtf")
+    assert re.search(r"<h1[^>]*>1\. Introduction</h1>", html) and re.search(r"<h1[^>]*>2\. Method</h1>", html)
+    assert "<ol" not in html
+
+
+def test_an_item_of_a_heading_numbering_list_is_not_a_list(tmp_path):
+    heading = BS + "pard" + BS + "s1" + BS + "outlinelevel0" + BS + "ls1" + BS + "ilvl0{" + BS + "listtext 1." + BS + "tab}Intro" + BS + "par"
+    item = BS + "pard" + BS + "ls1" + BS + "ilvl1{" + BS + "listtext 1.1" + BS + "tab}item" + BS + "par"
+    (tmp_path / "in.rtf").write_bytes(rtf(HEADINGS + heading + item))
+    html = body_of(tmp_path / "in.rtf")
+    assert "<p>1.1 item</p>" in html and "<ol" not in html
+
+
+def test_blank_lines_after_an_item_read_in_linear_time(tmp_path):
+    import time
+
+    def seconds(n):
+        (tmp_path / "in.rtf").write_bytes(rtf(BS + "pard" + BS + "ls1" + BS + "ilvl0{" + BS + "listtext 1." + BS + "tab}a"
+                                              + BS + "par" + (BS + "pard" + BS + "par") * n))
+        start = time.perf_counter()
+        html_of(tmp_path / "in.rtf")
+        return time.perf_counter() - start
+
+    small, large = seconds(2000), seconds(16000)
+    assert large < max(small, 0.02) * 20  # 8 times the lines: quadratic would be about 64 times the time
+
+
+@pytest.mark.parametrize(
+    "html, markers",
+    [
+        ('<ol><li>a</li><li value="7">b</li><li>c</li></ol>', ["1.", "7.", "8."]),
+        ('<ol start="-2"><li>a</li><li>b</li></ol>', ["-2.", "-1."]),
+        ('<ol type="a" start="26"><li>z</li><li>aa</li><li>ab</li></ol>', ["z.", "aa.", "ab."]),
+    ],
+)
+def test_numbering_rtf_cannot_show_stays_text(tmp_path, html, markers):
+    raw = written(tmp_path, html)
+    assert BS + "listtable" not in raw
+    text = body_of(tmp_path / "o.rtf")
+    for marker in markers:
+        assert f">{marker}\t" in text
+
+
+def test_letters_up_to_z_are_still_a_list(tmp_path):
+    raw = written(tmp_path, '<ol type="a" start="25"><li>y</li><li>z</li></ol>')
+    assert BS + "listtable" in raw
+    assert '<ol type="a" start="25"><li>y</li><li>z</li></ol>' in body_of(tmp_path / "o.rtf")
+
+
+def test_a_tenth_level_is_text_not_a_sibling_of_the_ninth(tmp_path):
+    deep = "".join(f"<ul><li>L{k}" for k in range(1, 11)) + "</li></ul>" * 10
+    raw = written(tmp_path, deep)
+    assert BS + "ilvl9" not in raw
+    html = body_of(tmp_path / "o.rtf")
+    assert "<li>L9</li>" in html and "<li>L10" not in html and "•\tL10" in html
+
+
+def test_a_right_to_left_list_keeps_its_direction(tmp_path):
+    written(tmp_path, '<ul dir="rtl"><li>א</li><li>ב</li></ul>')
+    assert '<ul><li dir="rtl">א</li><li dir="rtl">ב</li></ul>' in body_of(tmp_path / "o.rtf")

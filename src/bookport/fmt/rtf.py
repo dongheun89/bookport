@@ -41,6 +41,18 @@ _TYPE_NFC = {"decimal": 0, "decimal-leading-zero": 0, "upper-roman": 1, "lower-r
 _ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
 
+_PLAIN_STYLE = (False, False, False, False, False, False, False, False, None)
+
+
+def _marker_as_text(runs: list, marker: str) -> list:
+    """The marker in front of the paragraph's text, in its first run's style: what the reader did with every
+    marker before it read lists, and still does where a list isn't one (a heading's number, a table cell)."""
+    if not marker or not runs:
+        return runs
+    style = next((st for _, st in runs if st and isinstance(st[0], bool)), _PLAIN_STYLE)
+    return [(marker + " ", style), *runs]
+
+
 def _marker_numbering(marker: str) -> tuple[str | None, int] | None:
     """(type, start) for an ordered marker read as text ("5.", "c)", "iv."), or None for a bullet."""
     m = _ORDERED_MARKER.match(marker)
@@ -568,9 +580,7 @@ class _Parser:
         if marker and runs and (in_cell or not props.get("ls")):
             # Not an item of a list this reader builds (a paragraph with no \ls, or one in a table cell):
             # the marker stays what it was before lists were read, text in front of the paragraph.
-            style = next((st for _, st in runs if st and isinstance(st[0], bool)),
-                         (False, False, False, False, False, False, False, False, None))
-            runs = [(marker + " ", style), *runs]
+            runs = _marker_as_text(runs, marker)
         else:
             props["marker"] = marker
         if cell or props.get("intbl"):
@@ -735,25 +745,41 @@ def _emit(book: Book, p: _Parser) -> None:
             lists.append({"level": level, "kind": kind, "ls": props.get("ls"), "item": None,
                           "list": ET.SubElement(parent, kind, attrs)})
         item = ET.SubElement(lists[-1]["list"], "li")
+        if props.get("direction") == "rtl":
+            item.set("dir", "rtl")
         lists[-1]["item"] = item
         fill(item, runs)
         return item
 
+    # A list a heading uses is the heading numbering Word puts on \outlinelevel paragraphs, not a list of
+    # items: its numbers stay text, on the heading and on any other paragraph of that list.
+    heading_lists = {para["props"].get("ls") for para in p.paras
+                     if "table" not in para and para["props"].get("ls") and heading_level(para["props"])}
+
+    def is_item(props) -> bool:
+        return bool(props.get("ls")) and not heading_level(props) and props.get("ls") not in heading_lists
+
+    # For each paragraph, the next one that decides whether a list goes on past it: tables, blank lines and
+    # indented paragraphs with no \ls are passed over. One pass from the end, so a long run of blank lines
+    # costs nothing per line.
+    deciding: list[int | None] = [None] * len(p.paras)
+    nearest = None
+    for at in range(len(p.paras) - 1, -1, -1):
+        deciding[at] = nearest
+        para = p.paras[at]
+        props = para.get("props", {})
+        if "table" in para or para.get("empty") or \
+                (not props.get("ls") and props.get("li", 0) > 0 and not heading_level(props)):
+            continue
+        nearest = at
+
     def list_goes_on(index):
         """Whether the list open before paras[index] (a table) has another item after it: then the table
         sits inside the item above it, and the list isn't cut in two."""
-        if not lists or lists[0]["item"] is None:
+        if not lists or lists[0]["item"] is None or deciding[index] is None:
             return False
-        for later in p.paras[index + 1:]:
-            if "table" in later or later.get("empty"):
-                continue
-            props = later["props"]
-            if props.get("ls") and not heading_level(props):
-                return any(entry["ls"] == props.get("ls") for entry in lists)
-            if props.get("li", 0) > 0 and not heading_level(props):
-                continue  # a later paragraph of the same item, indented under it
-            return False
-        return False
+        props = p.paras[deciding[index]]["props"]
+        return is_item(props) and any(entry["ls"] == props.get("ls") for entry in lists)
 
     def cell_into(td, cell, merged=False):
         """A cell's paragraphs into td, a line break between them. ``merged``: the cell is the rest
@@ -811,7 +837,7 @@ def _emit(book: Book, p: _Parser) -> None:
                 el.set("dir", "rtl")
             el.text = "\u00a0"
             continue
-        if props.get("ls") and not level:
+        if is_item(props):
             item = list_item(props, para["runs"])
             size += len(markup.text_of(item))
             continue
@@ -835,7 +861,7 @@ def _emit(book: Book, p: _Parser) -> None:
             style.append(f"text-indent: {props['fi'] / 20:g}pt")
         if style:
             el.set("style", "; ".join(style))
-        fill(el, para["runs"])
+        fill(el, _marker_as_text(para["runs"], props.get("marker", "")))
         size += len(markup.text_of(el))
     hrefs = [f"text/part{n:04d}.xhtml" for n in range(1, len(docs) + 1)]
     if p.notes:
@@ -897,7 +923,7 @@ def _esc(text: str) -> str:
 
 def to_rtf(book: Book) -> str:
     from .. import clean
-    from ..flow import book_blocks
+    from ..flow import book_blocks, marker_for
     b = book.copy()
     clean.clean_book(b)
     blocks = book_blocks(b)
@@ -924,8 +950,27 @@ def to_rtf(book: Book) -> str:
     # has the list's number format and first number.
     list_ids: dict[int, int] = {}
     list_defs: dict[int, tuple[int, int]] = {}  # ls -> (\levelnfc, first number)
+    # A list RTF numbering can't show as the book has it stays text markers, as before lists were written:
+    # an item with its own value (<li value>), a start below 1, letters past z (LibreOffice shows "aa., bb."),
+    # a format \levelnfc has no code for (decimal-leading-zero), or a tenth level (RTF has nine).
+    items: dict[int, list] = {}
     for bl in blocks:
-        if bl.marker and bl.list_key and bl.list_key not in list_ids:
+        if bl.marker and bl.list_key:
+            items.setdefault(bl.list_key, []).append(bl)
+    as_text = set()
+    for key, its in items.items():
+        first = its[0]
+        if any(bl.depth > 9 for bl in its):
+            as_text.add(key)
+        elif first.list_type not in ("", "disc", "circle", "square", "none"):
+            numbers = range(first.list_start, first.list_start + len(its))
+            letters = first.list_type in ("lower-alpha", "lower-latin", "upper-alpha", "upper-latin")
+            if (first.list_type not in _TYPE_NFC or first.list_type == "decimal-leading-zero" or first.list_start < 1
+                    or (letters and numbers[-1] > 26)
+                    or any(bl.marker != marker_for(first.list_type, n) for bl, n in zip(its, numbers))):
+                as_text.add(key)
+    for bl in blocks:
+        if bl.marker and bl.list_key and bl.list_key not in list_ids and bl.list_key not in as_text:
             ls = len(list_ids) + 1
             list_ids[bl.list_key] = ls
             bullet = bl.list_type in ("", "disc", "circle", "square", "none")
@@ -1050,7 +1095,7 @@ def to_rtf(book: Book) -> str:
         # holds bare text (kind "li") or paragraphs of its own (kind "p").
         ls = list_ids.get(bl.list_key) if bl.marker and bl.list_key else None
         if ls:
-            props += rf"\ls{ls}\ilvl{max(0, min(8, bl.depth - 1))}"
+            props += rf"\ls{ls}\ilvl{max(0, bl.depth - 1)}"
         if bl.kind == "p" and bl.indent > 0 and not bl.marker:
             props += rf"\fi{int(bl.indent * 240)}"
         if bl.kind == "hr":
