@@ -34,7 +34,7 @@ bookport --info novel.azw3
 bookport --formats
 ```
 
-`--to` picks the output format when the file name's extension doesn't, and `--epub-version 2` writes EPUB 2 instead of EPUB 3. `--page-size` takes phone, ereader, a5, a4 or letter and `--text-size` small, normal or large; anything else is refused before the book is read. `--source-encoding cp1251` (or `utf-16-le`, any Python codec name) names a TXT source's character encoding when nothing inside the file says (a byte-order mark still wins), and is refused for a format whose reader has no such option. `--info` prints the book's metadata and contents as JSON (as UTF-8 when it goes to a pipe or a file); given an output file too, it converts as well.
+`--to` picks the output format when the file name's extension doesn't, and `--epub-version 2` writes EPUB 2 instead of EPUB 3. `--page-size` takes phone, ereader, a5, a4 or letter and `--text-size` small, normal or large; anything else is refused before the book is read. `--source-encoding cp1251` (or `utf-16-le`, any Python codec name) names a TXT source's character encoding when nothing inside the file says (a UTF-8 byte-order mark still wins, and so does a UTF-16 or UTF-32 one unless you name a single-byte code page such as cp1251, where those bytes are ordinary letters), and is refused for a format whose reader has no such option. `--info` prints the book's metadata and contents as JSON (as UTF-8 when it goes to a pipe or a file); given an output file too, it converts as well.
 
 ## Why bookport?
 

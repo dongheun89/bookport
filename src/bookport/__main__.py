@@ -56,7 +56,7 @@ def main(argv=None) -> int:
                 from . import ps
                 _say(str(ps.to_pdf(a.source, a.output)))  # every page as drawn, as bookport.convert does
                 return 0
-        book = read(a.source, **source_options(a.source, a.source_encoding))
+        book = read(a.source, **source_options(a.source, a.source_encoding, "--source-encoding"))
         if a.info or not a.output:
             md = book.metadata
             _say(json.dumps({

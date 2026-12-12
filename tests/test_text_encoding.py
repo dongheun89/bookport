@@ -60,7 +60,7 @@ def test_a_format_without_that_reader_option_refuses_it(tmp_path):
     out = tmp_path / "again.epub"
     result = run_cli(tmp_path / "book.epub", out, "--source-encoding", "cp1251")
     assert result.returncode == 1
-    assert "source_encoding is for text files (TXT); a EPUB file says its own" in result.stderr
+    assert "--source-encoding is for text files (TXT); a EPUB file says its own" in result.stderr
     assert not out.exists()
     with pytest.raises(BookportError, match="source_encoding is for text files"):
         bookport.convert(tmp_path / "book.epub", out, source_encoding="cp1251")
@@ -162,8 +162,6 @@ def test_a_bom_wins_over_the_named_encoding(tmp_path):
     src.write_bytes(b"\xef\xbb\xbf" + (RU * 3).encode("utf-8"))
     text = bookport.read(src, encoding="cp1251").text()
     assert RU.strip()[:20] in text and "п»ї" not in text
-    src.write_bytes(b"\xff\xfe" + (RU * 3).encode("utf-16-le"))
-    assert RU.strip()[:20] in bookport.read(src, encoding="cp1251").text()
 
 
 # ---- a mistyped encoding is the option's fault, not the file's
@@ -176,3 +174,41 @@ def test_an_unknown_encoding_is_named_not_blamed_on_the_file(tmp_path):
     result = run_cli(src, tmp_path / "out.epub", "--source-encoding", "cp9999")
     assert result.returncode == 1
     assert "Unknown text encoding: 'cp9999'" in result.stderr and "damaged" not in result.stderr
+
+
+# ---- FF FE is a UTF-16 mark only where it can't be text
+
+def test_a_cp1251_file_starting_with_ya_yu_is_read_as_cp1251(tmp_path):
+    """FF FE is "яю" in cp1251: with cp1251 named it is text, not a byte-order mark."""
+    src = tmp_path / "ru.txt"
+    src.write_bytes("яю — начало".encode("cp1251"))
+    assert bookport.read(src, encoding="cp1251").text().strip() == "яю — начало"
+
+
+def test_a_latin1_file_starting_with_y_thorn_is_read_as_latin1(tmp_path):
+    src = tmp_path / "l1.txt"
+    src.write_bytes("ÿþ start".encode("latin-1"))
+    assert bookport.read(src, encoding="latin-1").text().strip() == "ÿþ start"
+
+
+@pytest.mark.parametrize("codec", ["utf-32", "utf-32-le", "utf-32-be"])
+def test_a_utf32_file_with_its_mark_is_utf32_not_utf16(tmp_path, codec):
+    src = tmp_path / "u32.txt"
+    data = ("\ufeff" + RU).encode(codec) if codec != "utf-32" else RU.encode("utf-32")
+    src.write_bytes(data)
+    assert RU.strip()[:20] in bookport.read(src, encoding="utf-32").text()
+    assert RU.strip()[:20] in bookport.read(src, encoding="utf-16").text()  # the UTF-32 mark wins over UTF-16
+
+
+def test_a_utf16_mark_still_wins_over_a_multibyte_encoding(tmp_path):
+    src = tmp_path / "u16.txt"
+    src.write_bytes(b"\xff\xfe" + RU.encode("utf-16-le"))
+    assert RU.strip()[:20] in bookport.read(src, encoding="utf-8").text()
+    assert RU.strip()[:20] in bookport.read(src, encoding="cp932").text()
+
+
+def test_the_refusal_names_the_option_the_api_caller_used(tmp_path):
+    src = cp1251_book(tmp_path / "ru.txt")
+    bookport.convert(src, tmp_path / "book.epub")
+    with pytest.raises(BookportError, match="^source_encoding is for text files"):
+        bookport.convert(tmp_path / "book.epub", tmp_path / "again.epub", source_encoding="cp1251")

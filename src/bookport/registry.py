@@ -445,12 +445,13 @@ def convert(src, dst, fmt: str | None = None, **options) -> Path:
     return write_book(book, dst, fmt, **options)
 
 
-def source_options(src, source_encoding: str | None) -> dict:
+def source_options(src, source_encoding: str | None, name: str = "source_encoding") -> dict:
     """The reader's options for ``convert(source_encoding=...)`` and the command line's ``--source-encoding``:
-    the reader's ``encoding``, refused by its own name for a format whose reader takes none."""
+    the reader's ``encoding``, refused for a format whose reader takes none, by ``name`` (the command line passes
+    ``--source-encoding``, the option its user typed)."""
     if source_encoding is None:
         return {}
     source_fmt = "cbz" if Path(src).is_dir() else detect(src)
     if "encoding" not in read_options(source_fmt):
-        raise BookportError(f"source_encoding is for text files (TXT); a {str(source_fmt).upper()} file says its own")
+        raise BookportError(f"{name} is for text files (TXT); a {str(source_fmt).upper()} file says its own")
     return {"encoding": source_encoding}
