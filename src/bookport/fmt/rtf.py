@@ -149,8 +149,10 @@ class _Parser:
 
     @staticmethod
     def _new_pprops():
-        return {"align": "", "li": 0, "fi": 0, "style": 0, "outline": None, "intbl": False, "pagebreak": False,
-                "ls": 0, "ilvl": 0, "marker": ""}
+        return {
+            "align": "", "direction": "", "li": 0, "fi": 0, "style": 0,
+            "outline": None, "intbl": False, "pagebreak": False, "ls": 0, "ilvl": 0, "marker": "",
+        }
 
     def _list_word(self, dest: str, w: str, n: int | None) -> None:
         """A control word inside the list table or the list override table."""
@@ -528,7 +530,11 @@ class _Parser:
             elif w == "fs" and n is not None:
                 state.size = n
             elif w in ("ql", "qr", "qc", "qj", "qd"):
-                self.pprops["align"] = {"ql": "", "qr": "right", "qc": "center", "qj": "justify", "qd": "justify"}[w]
+                self.pprops["align"] = {"ql": "left", "qr": "right", "qc": "center", "qj": "justify", "qd": "justify"}[w]
+            elif w == "rtlpar":
+                self.pprops["direction"] = "rtl"
+            elif w == "ltrpar":
+                self.pprops["direction"] = ""
             elif w == "li" and n is not None:
                 self.pprops["li"] = n
             elif w == "fi" and n is not None:
@@ -800,7 +806,10 @@ def _emit(book: Book, p: _Parser) -> None:
         if para.get("empty"):
             if lists and list_goes_on(index):
                 continue  # the blank line a writer leaves after a table inside an item
-            ET.SubElement(body, "p").text = "\u00a0"
+            el = ET.SubElement(body, "p")
+            if props.get("direction") == "rtl":
+                el.set("dir", "rtl")
+            el.text = "\u00a0"
             continue
         if props.get("ls") and not level:
             item = list_item(props, para["runs"])
@@ -813,8 +822,12 @@ def _emit(book: Book, p: _Parser) -> None:
             continue
         lists.clear()
         el = ET.SubElement(body, f"h{level}" if level else "p")
+        if props.get("direction") == "rtl":
+            el.set("dir", "rtl")
         style = []
-        if props.get("align"):
+        align = props.get("align", "")
+        default_align = "right" if props.get("direction") == "rtl" else "left"
+        if align and align != default_align:
             style.append(f"text-align: {props['align']}")
         if props.get("li", 0) > 0:
             style.append(f"margin-left: {props['li'] / 20:g}pt")
@@ -1017,9 +1030,13 @@ def to_rtf(book: Book) -> str:
             props += r"\s7\li720\ri720"
         else:
             props += r"\fs24"
+        if bl.direction == "rtl":
+            props += r"\rtlpar"
         if bl.page_break and not first:
             props += r"\pagebb"
         align = {"center": r"\qc", "right": r"\qr", "justify": r"\qj"}.get(bl.align, "")
+        if bl.direction == "rtl":
+            align = r"\ql" if bl.align == "left" else align or r"\qr"
         if bl.kind == "image":
             align = r"\qc"
         props += align

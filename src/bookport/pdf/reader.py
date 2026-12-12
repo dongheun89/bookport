@@ -7,6 +7,7 @@ words hyphenated across lines are joined.
 from __future__ import annotations
 
 import bisect
+import io
 import itertools
 import re
 import statistics
@@ -1006,7 +1007,9 @@ def extract_image(doc: Document, key) -> tuple[bytes, str] | None:
         return (data, "image/jpeg") if data[:2] == b"\xff\xd8" else None
     if filters and filters[-1] in ("CCITTFaxDecode", "CCF"):
         return _ccitt(doc, xo, w, h)
-    if filters and filters[-1] in ("JPXDecode", "JBIG2Decode"):
+    if filters and filters[-1] in ("JPXDecode", "JPX"):
+        return _jpx(doc, xo, d)
+    if filters and filters[-1] == "JBIG2Decode":
         return None
     data = doc.decode(xo)
     bpc = r(d.get("BitsPerComponent", 8)) or 8
@@ -1119,6 +1122,78 @@ def _ccitt(doc: Document, xo: Stream, w: int, h: int) -> tuple[bytes, str] | Non
         ones = bytes.maketrans(b"01", bytes((ones[ord("1")], ones[ord("0")])))  # [1 0]: the other way round
     pixels = b"".join(format(row, f"0{w}b")[::-1].encode("ascii").translate(ones) for row in rows)
     return encode_png(Raster(w, h, "L", pixels)), "image/png"
+
+
+# The channels a colour space in the image dictionary expects of the codestream it overrides.
+_JPX_CHANNELS = {"DeviceGray": 1, "CalGray": 1, "G": 1, "DeviceRGB": 3, "CalRGB": 3, "RGB": 3, "DeviceCMYK": 4, "CMYK": 4}
+
+
+def _jpx_plain(doc: Document, d: dict, channels: int) -> bool:
+    """Whether the dictionary leaves the codestream's own colours as they are.
+
+    A /ColorSpace in the image dictionary overrides the codestream's (PDF 32000-1, 8.9.5.1), and /Decode maps its
+    samples again. Pillow applies neither, so the picture is only kept when there is nothing to apply: no Decode
+    array but the identity, and no colour space, or a plain one with as many channels as the codestream decoded to.
+    An Indexed space (the samples are palette entries), Separation, DeviceN, Lab and an ICC profile with another
+    channel count would all come out in the wrong colours.
+    """
+    r = doc.resolve
+    decode = r(d.get("Decode"))
+    if decode is not None:
+        try:
+            pairs = [float(r(v)) for v in decode]
+        except (TypeError, ValueError):
+            return False
+        if pairs != [0.0, 1.0] * (len(pairs) // 2) or len(pairs) % 2:
+            return False
+    space = r(d.get("ColorSpace"))
+    if space is None:
+        return True
+    if isinstance(space, list) and space:
+        if str(r(space[0])) != "ICCBased" or len(space) < 2:
+            return False
+        profile = r(space[1])
+        expected = r(profile.dict.get("N")) if isinstance(profile, Stream) else None
+    else:
+        expected = _JPX_CHANNELS.get(str(space))
+    return isinstance(expected, int) and expected == channels
+
+
+def _jpx(doc: Document, xo: Stream, d: dict) -> tuple[bytes, str] | None:
+    """A JPEG 2000 picture (JPXDecode) as a PNG, decoded with Pillow when it is installed.
+
+    None without Pillow, for a codestream that won't decode, for one bigger than the limits allow (checked from
+    its header, before anything is decoded), and for one whose colours the image dictionary changes: one picture
+    never costs the page.
+    """
+    from .. import images
+    try:
+        from PIL import features
+    except ImportError:
+        return None  # no Pillow
+    if images._PIL is None or not features.check("jpg_2000"):
+        return None  # a Pillow built without OpenJPEG (the PyPI wheels have it)
+    from ..images import Raster, encode_png
+    try:
+        with images._PIL.open(io.BytesIO(doc.decode(xo))) as picture:
+            # The size comes from the codestream's header, not from /Width and /Height: check it before load()
+            # decodes anything.
+            width, height = picture.size
+            if width < 8 or height < 8 or width * height > limits.MAX_PIXELS:
+                return None
+            picture.load()
+            channels = len(picture.getbands()) - (1 if picture.mode in ("LA", "PA", "RGBA") else 0)
+            if picture.mode in ("P", "PA") or not _jpx_plain(doc, d, channels):
+                return None
+            if picture.mode == "CMYK":
+                picture = picture.convert("RGB")
+            mode = picture.mode
+            pixels = picture.tobytes()
+    except Exception:  # noqa: BLE001 - Pillow raises many kinds of errors on bad images (images.decode does the same)
+        return None  # a damaged codestream, a decompression bomb, or one Pillow's plugin can't open
+    if mode not in ("L", "LA", "RGB", "RGBA"):
+        return None
+    return encode_png(Raster(width, height, mode, pixels)), "image/png"
 
 
 def _cmyk(px) -> bytes:
